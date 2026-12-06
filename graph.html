@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Autism knowledge graph</title>
+<link rel="stylesheet" href="assets/kb.css">
+</head>
+<body>
+<header class="top">
+  <a class="brand" href="index.html"><svg width="26" height="26" viewBox="0 0 26 26" aria-hidden="true"><circle cx="6" cy="13" r="4" fill="#f2b134"/><circle cx="20" cy="6" r="3" fill="#8ecae6"/><circle cx="20" cy="20" r="3" fill="#c792ea"/><path d="M6 13 20 6M6 13l14 7M20 6v14" stroke="#9aa0bd" stroke-width="1.4"/></svg>Global Autism Knowledge Graph</a>
+  <nav class="nav" aria-label="Visualisations"></nav>
+</header>
+<style>
+.stage{background:radial-gradient(1200px 800px at 40% 40%,#151a33 0%,var(--sky) 70%)}
+#cv{position:absolute;inset:0;width:100%;height:100%;cursor:grab;touch-action:none}
+.hud{position:absolute;left:14px;top:14px;right:14px;display:flex;flex-wrap:wrap;gap:8px;z-index:3;pointer-events:none}
+.hud>*{pointer-events:auto}
+.hud button,.hud select{background:rgba(19,24,48,.88);color:#e7e9f5;border-color:#2c3458;font-size:14px;min-height:40px}
+.hud button[aria-pressed=true]{background:#e7e9f5;color:#0d1020}
+.zoom{position:absolute;right:14px;bottom:14px;display:flex;flex-direction:column;gap:6px;z-index:3}
+.zoom button{width:44px;background:rgba(19,24,48,.88);color:#e7e9f5;border-color:#2c3458;font-size:18px}
+@media(max-width:600px){.hud{flex-wrap:nowrap;overflow-x:auto;padding-bottom:4px}.hud>*{flex:none}.hud select{max-width:170px}}
+.count{position:absolute;left:14px;bottom:14px;color:#9aa0bd;font-size:13px;z-index:3}
+</style>
+<main class="app">
+  <section class="stage" aria-label="Knowledge graph">
+    <canvas id="cv"></canvas>
+    <div class="loading" id="loading">Loading the knowledge base…</div>
+    <div class="hud">
+      <select id="fRegion" aria-label="Region"><option value="">All regions</option></select>
+      <select id="fDomain" aria-label="Domain"><option value="">All domains</option></select>
+      <button id="tDocs" aria-pressed="true">Documents</button>
+      <button id="tFlags" aria-pressed="true">Law · strategy · guideline hubs</button>
+      <button id="tScope" aria-pressed="false">Regional instrument links</button>
+      <button id="tLocal" aria-pressed="false" disabled>Local graph of selection</button>
+    </div>
+    <div class="zoom"><button id="zin" aria-label="Zoom in">+</button><button id="zout" aria-label="Zoom out">−</button><button id="zfit" aria-label="Fit to screen">⤢</button></div>
+    <div class="count" id="count"></div>
+    <div class="tip" id="tip"></div>
+  </section>
+  <aside class="side" id="side">
+    <input type="search" id="q" placeholder="Search documents, countries, subdomains…" aria-label="Search">
+    <div id="results"></div>
+    <div id="panel">
+      <h1 style="font-size:26px;margin-top:18px">Every autism document, wired to its country and its place in the taxonomy</h1>
+      <p>Each small dot is a document. It links to its <b>subdomain</b> (which links to one of 13 <b>domains</b>) and to its <b>country</b> (which links to its region). Gold hubs gather every autism-specific law, strategy, clinical guideline and pending bill, so cross-country patterns jump out.</p>
+      <p class="note">Hover to light up a node's neighbours. Click to open its details. Drag to move, scroll or pinch to zoom.</p>
+      <div class="lbl">Domains</div><div class="legend" id="legD"></div>
+      <div class="lbl">Regions</div><div class="legend" id="legR"></div>
+      <div class="lbl">Node shapes</div>
+      <div class="legend"><span>● large = domain</span><span>● ringed = country</span><span>◆ gold = law / strategy / guideline hub</span><span>· small = document</span></div>
+    </div>
+  </aside>
+</main>
+<script src="assets/vendor/d3.min.js"></script>
+<script src="assets/data.js"></script>
+<script src="assets/kb.js"></script>
+<script>
+{
+const {DOMC, SHORT, REGC, FLAGS, esc} = KB;
+KB.nav();
+const cv = document.getElementById("cv"), ctx = cv.getContext("2d"), tip = document.getElementById("tip");
+const panel = document.getElementById("panel"), results = document.getElementById("results");
+let D, ALL = {nodes: [], links: []}, nodes = [], links = [], sim, T = d3.zoomIdentity, W = 0, H = 0;
+let hover = null, sel = null, nbr = new Map(), localMode = false;
+const st = {docs: true, flags: true, scope: false, region: "", domain: ""};
+
+function build() {
+  const N = [], L = [], byId = new Map();
+  const add = n => { byId.set(n.id, n); N.push(n); return n; };
+  const docCount = {}; D.docs.forEach(x => docCount[x.iso] = (docCount[x.iso] || 0) + 1);
+  D.domains.forEach(d => add({id: "dom" + d.n, kind: "domain", label: d.name, d: d.n, r: 15, color: DOMC[d.n - 1]}));
+  D.subdomains.forEach(s => { add({id: "sub" + s.code, kind: "sub", label: s.code + " " + s.name, d: s.d, code: s.code, r: 7, color: DOMC[s.d - 1]});
+    L.push({source: "sub" + s.code, target: "dom" + s.d, k: "tax"}); });
+  Object.keys(REGC).forEach(r => add({id: "reg" + r, kind: "region", label: r, region: r, r: 13, color: REGC[r]}));
+  D.countries.forEach(c => { add({id: "c" + c.iso, kind: "country", label: c.name, iso: c.iso, region: c.region, scope: c.scope,
+      r: 3.5 + Math.sqrt(docCount[c.iso] || 0) * 1.25, color: REGC[c.region]});
+    L.push({source: "c" + c.iso, target: "reg" + c.region, k: "geo"});
+    c.members.forEach(m => L.push({source: "c" + c.iso, target: "c" + m, k: "scope"})); });
+  Object.entries(FLAGS).forEach(([f, t]) => add({id: "flag" + f, kind: "flag", label: t, flag: f, r: 11, color: "#ffd166"}));
+  D.emirates.forEach(e => { add({id: "em" + e, kind: "emirate", label: e, r: 6, color: "#e07a3f"}); L.push({source: "em" + e, target: "cARE", k: "em"}); });
+  D.docs.forEach(x => { const s = D.subByCode[x.sub];
+    add({id: "doc" + x.id, kind: "doc", label: x.t, doc: x, d: s.d, iso: x.iso, region: D.cById[x.iso].region, r: 2.6, color: DOMC[s.d - 1]});
+    L.push({source: "doc" + x.id, target: "sub" + x.sub, k: "tax"});
+    L.push({source: "doc" + x.id, target: x.em ? "em" + x.em : "c" + x.iso, k: "geo"});
+    if (x.f) L.push({source: "doc" + x.id, target: "flag" + x.f, k: "flag"}); });
+  ALL = {nodes: N, links: L, byId};
+}
+
+function visible() {
+  const keep = new Set();
+  const regionOk = n => !st.region || n.region === st.region || (n.kind === "country" && st.region === "Global & Regional" && n.scope);
+  for (const n of ALL.nodes) {
+    if (n.kind === "domain" || n.kind === "sub") { if (!st.domain || n.d == st.domain) keep.add(n.id); continue; }
+    if (n.kind === "region") { if (!st.region || n.region === st.region) keep.add(n.id); continue; }
+    if (n.kind === "flag") { if (st.flags) keep.add(n.id); continue; }
+    if (n.kind === "emirate") { if (st.docs && (!st.region || st.region === "Middle East & North Africa")) keep.add(n.id); continue; }
+    if (n.kind === "country") { if (regionOk(n)) keep.add(n.id); continue; }
+    if (n.kind === "doc") { if (st.docs && regionOk(n) && (!st.domain || n.d == st.domain)) keep.add(n.id); }
+  }
+  let L = ALL.links.filter(l => keep.has(id(l.source)) && keep.has(id(l.target)) && (st.scope || l.k !== "scope"));
+  if (localMode && sel) {
+    const adj = new Map(); L.forEach(l => { const a = id(l.source), b = id(l.target);
+      (adj.get(a) || adj.set(a, []).get(a)).push(b); (adj.get(b) || adj.set(b, []).get(b)).push(a); });
+    const near = new Set([sel.id]), h1 = adj.get(sel.id) || [];
+    h1.forEach(x => near.add(x));
+    if (sel.kind === "doc") h1.forEach(x => (adj.get(x) || []).forEach(y => near.add(y)));
+    else h1.forEach(x => { if (ALL.byId.get(x).kind !== "doc") return;
+      (adj.get(x) || []).forEach(y => { near.add(y); const yn = ALL.byId.get(y);
+        if (yn.kind === "sub") near.add("dom" + yn.d); }); });
+    for (const k of [...keep]) if (!near.has(k)) keep.delete(k);
+    L = L.filter(l => keep.has(id(l.source)) && keep.has(id(l.target)));
+  }
+  if (st.domain) { // drop countries with no visible docs when filtering by domain
+    const has = new Set(); L.forEach(l => { const a = ALL.byId.get(id(l.source)); if (a.kind === "doc") has.add(id(l.target)); });
+    for (const k of [...keep]) { const n = ALL.byId.get(k); if (n.kind === "country" && !has.has(k)) keep.delete(k); }
+    L = L.filter(l => keep.has(id(l.source)) && keep.has(id(l.target)));
+  }
+  return {N: ALL.nodes.filter(n => keep.has(n.id)), L};
+}
+const id = v => typeof v === "object" ? v.id : v;
+
+function seed() {
+  const ang = (i, n, r) => [Math.cos(i / n * 2 * Math.PI) * r, Math.sin(i / n * 2 * Math.PI) * r];
+  const regs = Object.keys(REGC), regA = Object.fromEntries(regs.map((r, i) => [r, i / regs.length * 2 * Math.PI]));
+  for (const n of ALL.nodes) {
+    let a, r;
+    if (n.kind === "domain" || n.kind === "sub") { a = (n.d - 1) / 13 * 2 * Math.PI; r = n.kind === "domain" ? 230 : 330; }
+    else if (n.region) { a = regA[n.region] + (Math.random() - .5) * 0.8; r = n.kind === "region" ? 840 : n.kind === "country" ? 640 : 480; }
+    else { a = Math.random() * 6.28; r = 380; }
+    if (n.kind === "doc") { const sa = (n.d - 1) / 13 * 2 * Math.PI; a = (a + sa) / 2; }
+    if (n.kind === "region") a = regA[n.region] + Math.PI / regs.length;
+    n.x = Math.cos(a) * r + Math.random() * 10; n.y = Math.sin(a) * r + Math.random() * 10;
+    if (n.kind === "domain" || n.kind === "region") { n.x = Math.cos(a) * r; n.y = Math.sin(a) * r; n.fx = n.x; n.fy = n.y; n.pin = true; }
+  }
+}
+function restart(reheat = 1) {
+  const v = visible(); nodes = v.N; links = v.L.map(l => ({...l, source: id(l.source), target: id(l.target)}));
+  nbr = new Map(nodes.map(n => [n.id, new Set()]));
+  links.forEach(l => { nbr.get(l.source).add(l.target); nbr.get(l.target).add(l.source); });
+  if (sim) sim.stop();
+  sim = d3.forceSimulation(nodes)
+    .force("link", d3.forceLink(links).id(n => n.id).distance(l => ({tax: 26, geo: 30, flag: 90, scope: 120, em: 30}[l.k]))
+      .strength(l => l.k === "flag" || l.k === "scope" ? 0.03 : 0.5))
+    .force("charge", d3.forceManyBody().strength(n => n.kind === "doc" ? -10 : n.kind === "domain" ? -260 : -90).distanceMax(420))
+    .force("x", d3.forceX().strength(0.01)).force("y", d3.forceY().strength(0.01))
+    .force("ring", d3.forceRadial(n => ({domain: 230, sub: 330, flag: 450, country: 640, region: 840, emirate: 640}[n.kind] || 0))
+      .strength(n => ({domain: 0.9, sub: 0.7, region: 0.9, country: 0.25, flag: 0.6, emirate: 0.2}[n.kind] || 0)))
+    .force("collide", d3.forceCollide(n => n.r + 1.5).strength(0.6))
+    .alpha(reheat).on("tick", draw);
+  document.getElementById("count").textContent = `${nodes.filter(n => n.kind === "doc").length} documents · ${nodes.filter(n => n.kind === "country").length} countries/scopes · ${links.length} links`;
+}
+
+function resize() {
+  const r = cv.getBoundingClientRect(), dpr = devicePixelRatio || 1; W = r.width; H = r.height;
+  cv.width = W * dpr; cv.height = H * dpr; ctx.setTransform(dpr, 0, 0, dpr, 0, 0); draw();
+}
+const ro = new ResizeObserver(resize); ro.observe(cv);
+
+function draw() {
+  if (!W) return;
+  ctx.save(); ctx.clearRect(0, 0, W, H); ctx.translate(W / 2 + T.x, H / 2 + T.y); ctx.scale(T.k, T.k);
+  const focus = hover || (localMode ? null : sel), hot = focus ? nbr.get(focus.id) || new Set() : null;
+  ctx.lineWidth = 0.6 / T.k;
+  for (const l of links) {
+    const on = focus && (l.source.id === focus.id || l.target.id === focus.id);
+    ctx.strokeStyle = on ? "rgba(242,177,52,.85)" : l.k === "flag" ? "rgba(242,177,52,.07)" : focus ? "rgba(160,170,210,.04)" : localMode ? "rgba(200,210,240,.4)" : "rgba(160,170,210,.13)";
+    if (on) ctx.lineWidth = 1.4 / T.k;
+    ctx.beginPath(); ctx.moveTo(l.source.x, l.source.y); ctx.lineTo(l.target.x, l.target.y); ctx.stroke();
+    if (on) ctx.lineWidth = 0.6 / T.k;
+  }
+  for (const n of nodes) {
+    const dim = focus && n !== focus && !hot.has(n.id);
+    ctx.globalAlpha = dim ? 0.15 : 1; ctx.fillStyle = n.color; ctx.beginPath();
+    if (n.kind === "flag") { const r = n.r; ctx.moveTo(n.x, n.y - r); ctx.lineTo(n.x + r, n.y); ctx.lineTo(n.x, n.y + r); ctx.lineTo(n.x - r, n.y); ctx.closePath(); }
+    else ctx.arc(n.x, n.y, n.r, 0, 7);
+    ctx.fill();
+    if (n.kind === "flag") { ctx.lineWidth = 2 / T.k; ctx.strokeStyle = "#fff"; ctx.stroke(); }
+    if (n.kind === "country" || n.kind === "region") { ctx.lineWidth = 1.5 / T.k; ctx.strokeStyle = "#0d1020"; ctx.stroke(); }
+    if (n === sel) { ctx.lineWidth = 3 / T.k; ctx.strokeStyle = "#fff"; ctx.stroke(); }
+  }
+  ctx.globalAlpha = 1; ctx.textAlign = "center"; ctx.textBaseline = "top";
+  for (const n of nodes) {
+    const dim = focus && n !== focus && !hot.has(n.id);
+    const show = n === focus || n === sel || (localMode && !dim && n.kind !== "doc") || (!dim && focus && hot.has(n.id) && n.kind !== "doc") ||
+      ((n.kind === "domain" || n.kind === "region" || n.kind === "flag") && !dim) ||
+      (!dim && n.kind === "country" && T.k > 1.6) || (!dim && n.kind === "sub" && T.k > 2.2) || (!dim && n.kind === "doc" && T.k > 5);
+    if (!show) continue;
+    const fs = (n.kind === "domain" || n.kind === "region" ? 14 : n.kind === "doc" ? 11 : 12.5) * Math.pow(T.k, 0.3) / T.k;
+    ctx.font = `${n.kind === "domain" || n.kind === "region" || n === focus ? 700 : 400} ${fs}px "Atkinson Hyperlegible",sans-serif`;
+    const lab = n.kind === "domain" && T.k < 1.4 && n !== focus ? SHORT[n.d - 1] : n.label;
+    const txt = lab.length > 46 ? lab.slice(0, 44) + "…" : lab;
+    ctx.lineWidth = 3 / T.k; ctx.strokeStyle = "rgba(13,16,32,.9)"; ctx.strokeText(txt, n.x, n.y + n.r + 2 / T.k);
+    ctx.fillStyle = dim ? "rgba(230,233,245,.3)" : "#e7e9f5"; ctx.fillText(txt, n.x, n.y + n.r + 2 / T.k);
+  }
+  ctx.restore();
+}
+
+function pick(ev) {
+  const [px, py] = d3.pointer(ev, cv); const x = (px - W / 2 - T.x) / T.k, y = (py - H / 2 - T.y) / T.k;
+  let best = null, bd = Infinity;
+  for (const n of nodes) { const d = Math.hypot(n.x - x, n.y - y); if (d < Math.max(n.r + 3 / T.k, 6 / T.k) && d < bd) { bd = d; best = n; } }
+  return best;
+}
+const zoom = d3.zoom().scaleExtent([0.15, 14]).on("zoom", e => { T = e.transform; draw(); });
+d3.select(cv).call(d3.drag().container(cv).subject(e => { const n = pick(e.sourceEvent); return n ? n : null; })
+  .on("start", e => { if (!e.active) sim.alphaTarget(0.2).restart(); e.subject.fx = e.subject.x; e.subject.fy = e.subject.y; })
+  .on("drag", e => { const [px, py] = d3.pointer(e.sourceEvent, cv); e.subject.fx = (px - W / 2 - T.x) / T.k; e.subject.fy = (py - H / 2 - T.y) / T.k; })
+  .on("end", e => { if (!e.active) sim.alphaTarget(0); if (!e.subject.pin) { e.subject.fx = null; e.subject.fy = null; } }));
+d3.select(cv).call(zoom).on("dblclick.zoom", null);
+cv.addEventListener("pointermove", ev => {
+  const n = pick(ev); if (n !== hover) { hover = n; draw(); }
+  cv.style.cursor = n ? "pointer" : "grab";
+  if (n) { const [px, py] = d3.pointer(ev, cv); tip.style.display = "block"; tip.style.left = Math.min(px + 14, W - 330) + "px"; tip.style.top = (py + 14) + "px";
+    tip.innerHTML = `<b>${esc(n.label)}</b><br>${esc(kindLabel(n))}`; } else tip.style.display = "none";
+});
+cv.addEventListener("pointerleave", () => { hover = null; tip.style.display = "none"; draw(); });
+cv.addEventListener("click", ev => { const n = pick(ev); if (n) select(n); });
+function kindLabel(n) {
+  if (n.kind === "doc") return `${n.doc.type} · ${D.cById[n.doc.iso].name} · ${n.doc.sub}`;
+  if (n.kind === "country") return `Country · ${(D.docsByIso[n.iso] || []).length} documents`;
+  return {domain: "Domain", sub: "Subdomain", region: "Region", flag: "Hub", emirate: "UAE jurisdiction"}[n.kind];
+}
+function zoomBy(k) { d3.select(cv).transition().duration(250).call(zoom.scaleBy, k); }
+document.getElementById("zin").onclick = () => zoomBy(1.4);
+document.getElementById("zout").onclick = () => zoomBy(1 / 1.4);
+document.getElementById("zfit").onclick = fit;
+function fit() {
+  if (!nodes.length) return; const xs = nodes.map(n => n.x), ys = nodes.map(n => n.y);
+  const [x0, x1, y0, y1] = [d3.min(xs), d3.max(xs), d3.min(ys), d3.max(ys)];
+  const k = Math.min(W / (x1 - x0 + 80), H / (y1 - y0 + 80), 4);
+  d3.select(cv).transition().duration(400).call(zoom.transform, d3.zoomIdentity.translate(-k * (x0 + x1) / 2, -k * (y0 + y1) / 2).scale(k));
+}
+function centerOn(n) { d3.select(cv).transition().duration(450).call(zoom.transform, d3.zoomIdentity.translate(-n.x * Math.max(T.k, 2), -n.y * Math.max(T.k, 2)).scale(Math.max(T.k, 2))); }
+
+function select(n, center) {
+  sel = n; document.getElementById("tLocal").disabled = false; draw(); if (center) centerOn(n);
+  if (n.kind === "country" && /^[A-Z]{3}$/.test(n.iso)) history.replaceState(null, "", "#country-" + n.iso);
+  const docsOf = f => D.docs.filter(f);
+  let h = `<p style="margin-top:16px"><button id="back">← Overview</button></p>`;
+  if (n.kind === "doc") h += KB.docHTML(D, n.doc) + `<div class="lbl">Same country, same domain</div>` + KB.docList(D, docsOf(x => x.iso === n.doc.iso && D.subByCode[x.sub].d === n.d && x.id !== n.doc.id));
+  else if (n.kind === "country") {
+    const c = D.cById[n.iso], ds = D.docsByIso[n.iso] || [], per = D.domains.map(d => ds.filter(x => D.subByCode[x.sub].d === d.n).length), mx = Math.max(1, ...per);
+    h += `<h2 style="font-size:24px">${esc(c.name)}</h2><p><span class="pill">${esc(c.region)}</span><span class="pill">UN CRPD: ${esc(c.crpd || "n/a")}</span>${[...new Set(ds.map(x => x.f).filter(Boolean))].map(f => `<span class="pill flag">${esc(FLAGS[f])}</span>`).join("")}</p>
+      <p>${ds.length} documents across ${per.filter(Boolean).length} of 13 domains.</p>
+      ${D.domains.map((d, i) => `<div style="display:grid;grid-template-columns:9em minmax(0,1fr) 2em;gap:8px;align-items:center;font-size:13px;margin:3px 0"><span>${d.n}. ${esc(SHORT[i])}</span><div class="bar" style="width:${per[i] / mx * 100}%;background:${DOMC[i]};min-width:${per[i] ? 4 : 0}px"></div><span style="text-align:right">${per[i] || ""}</span></div>`).join("")}
+      <div class="lbl">Documents</div>${KB.docList(D, ds)}`;
+  } else if (n.kind === "sub" || n.kind === "domain") {
+    const ds = docsOf(x => n.kind === "sub" ? x.sub === n.code : D.subByCode[x.sub].d === n.d);
+    const cs = d3.rollups(ds, v => v.length, x => x.iso).sort((a, b) => b[1] - a[1]);
+    h += `<h2 style="font-size:24px"><span class="dot" style="background:${n.color}"></span>${esc(n.label)}</h2><p>${ds.length} documents from ${cs.length} countries/scopes.</p>
+      <div class="lbl">Countries with documents here</div><p>${cs.map(([i, v]) => `<button class="pill" data-c="${esc(i)}" style="min-height:32px;border:0">${esc(D.cById[i].name)} ${v}</button>`).join("")}</p>
+      <div class="lbl">Documents</div>${KB.docList(D, ds.slice(0, 150))}${ds.length > 150 ? `<p class="note">Showing 150 of ${ds.length}. Use the domain filter to see all.</p>` : ""}`;
+  } else if (n.kind === "flag") {
+    const ds = docsOf(x => x.f === n.flag);
+    h += `<h2 style="font-size:24px">${esc(n.label)}</h2><p>${ds.length} documents in ${new Set(ds.map(x => x.iso)).size} countries.</p>${KB.docList(D, ds)}`;
+  } else if (n.kind === "region") {
+    const cs = D.countries.filter(c => c.region === n.region);
+    h += `<h2 style="font-size:24px">${esc(n.region)}</h2><p>${cs.length} countries/scopes.</p><p>${cs.map(c => `<button class="pill" data-c="${esc(c.iso)}" style="min-height:32px;border:0">${esc(c.name)} ${(D.docsByIso[c.iso] || []).length}</button>`).join("")}</p>`;
+  } else if (n.kind === "emirate") {
+    h += `<h2 style="font-size:24px">UAE · ${esc(n.label)}</h2>${KB.docList(D, docsOf(x => x.em === n.label))}`;
+  }
+  panel.innerHTML = h;
+  panel.querySelector("#back").onclick = () => { sel = null; localMode = false; setPressed("tLocal", false); document.getElementById("tLocal").disabled = true; history.replaceState(null, "", location.pathname); panel.innerHTML = intro; legends(); restart(0.3); };
+  KB.wireDocButtons(panel, D, x => select(ALL.byId.get("doc" + x.id), true));
+  panel.querySelectorAll("button[data-c]").forEach(b => b.onclick = () => select(ALL.byId.get("c" + b.dataset.c), true));
+  document.getElementById("side").scrollTop = 0;
+  if (localMode) restart(0.6);
+}
+const intro = panel.innerHTML;
+function legends() {
+  document.getElementById("legD").innerHTML = D.domains.map(d => `<span><span class="dot" style="background:${DOMC[d.n - 1]}"></span>${d.n}. ${esc(d.name)}</span>`).join("");
+  document.getElementById("legR").innerHTML = Object.entries(REGC).map(([r, c]) => `<span><span class="dot" style="background:${c}"></span>${esc(r)}</span>`).join("");
+}
+function setPressed(i, v) { document.getElementById(i).setAttribute("aria-pressed", v); }
+function toggle(i, key) { document.getElementById(i).onclick = () => { st[key] = !st[key]; setPressed(i, st[key]); restart(0.7); }; }
+toggle("tDocs", "docs"); toggle("tFlags", "flags"); toggle("tScope", "scope");
+document.getElementById("tLocal").onclick = () => { localMode = !localMode; setPressed("tLocal", localMode); restart(0.8); setTimeout(fit, 900); };
+document.getElementById("fRegion").onchange = e => { st.region = e.target.value; restart(0.9); setTimeout(fit, 1200); };
+document.getElementById("fDomain").onchange = e => { st.domain = e.target.value; restart(0.9); setTimeout(fit, 1200); };
+
+document.getElementById("q").addEventListener("input", e => {
+  const q = e.target.value.trim().toLowerCase();
+  if (q.length < 2) { results.innerHTML = ""; return; }
+  const hits = ALL.nodes.filter(n => n.label.toLowerCase().includes(q) || (n.doc && (n.doc.b + " " + n.doc.d).toLowerCase().includes(q))).slice(0, 40);
+  results.innerHTML = `<ul class="list">${hits.map(n => `<li><span class="dot" style="background:${n.color}"></span><button data-n="${esc(n.id)}">${esc(n.label)}</button><br><span class="note">${esc(kindLabel(n))}</span></li>`).join("") || "<li class='note'>No match.</li>"}</ul>`;
+  results.querySelectorAll("button[data-n]").forEach(b => b.onclick = () => {
+    const n = ALL.byId.get(b.dataset.n); results.innerHTML = "";
+    if (!nodes.includes(n)) { st.region = ""; st.domain = ""; st.docs = true; document.getElementById("fRegion").value = ""; document.getElementById("fDomain").value = ""; setPressed("tDocs", true); restart(0.5); }
+    setTimeout(() => select(n, true), 400); });
+});
+
+KB.load(b => document.getElementById("loading").textContent = `Loading the knowledge base… ${(b / 1024).toFixed(0)} KB`).then(d => {
+  D = d; document.getElementById("loading").remove(); legends();
+  document.getElementById("fRegion").innerHTML += Object.keys(REGC).map(r => `<option>${esc(r)}</option>`).join("");
+  document.getElementById("fDomain").innerHTML += D.domains.map(x => `<option value="${x.n}">${x.n}. ${esc(x.name)}</option>`).join("");
+  build(); seed(); resize(); restart(1);
+  const m = location.hash.match(/^#country-([A-Z]{3})$/);
+  setTimeout(() => { fit(); if (m && ALL.byId.get("c" + m[1])) setTimeout(() => select(ALL.byId.get("c" + m[1]), true), 500); }, 2500);
+}).catch(err => { document.getElementById("loading").textContent = "Could not load data: " + err.message; });
+}
+</script>
+</body>
+</html>
